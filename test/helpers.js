@@ -33,3 +33,25 @@ export function addUser(db, { id, role, team }) {
     team,
   );
 }
+
+export function listen(app) {
+  return new Promise((resolve) => {
+    const server = app.listen(0, () => {
+      const base = `http://127.0.0.1:${server.address().port}`;
+      resolve({
+        request: async (path, { method = 'GET', body, userId } = {}) => {
+          const res = await fetch(base + path, {
+            method,
+            headers: {
+              'content-type': 'application/json',
+              ...(userId ? { 'x-user-id': String(userId) } : {}),
+            },
+            body: body ? JSON.stringify(body) : undefined,
+          });
+          return { status: res.status, body: await res.json().catch(() => null) };
+        },
+        close: () => new Promise((r) => server.close(r)),
+      });
+    });
+  });
+}
