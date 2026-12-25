@@ -2,7 +2,7 @@ const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const IST = '+05:30';
 const SALES_HEAD = 'sales-head@leaddesk.example';
 
-export function isDayRange(now = new Date()) {
+export function istDayRange(now = new Date()) {
   const ymd = new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0,10);
   return {
     ymd,
@@ -13,7 +13,7 @@ export function isDayRange(now = new Date()) {
 
 // The daily summary covers "yesterday" in India (IST).
 export function digestWindow(now = new Date()) {
-  return isDayRange(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+  return istDayRange(new Date(now.getTime() - 24 * 60 * 60 * 1000));
 }
 
 export async function runDigest(db, mailer, now = new Date()) {
