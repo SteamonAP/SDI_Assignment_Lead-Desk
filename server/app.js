@@ -1,7 +1,7 @@
 import express from 'express';
 import { createMailer } from './lib/mailer.js';
 import { leadScope } from './lib/access.js';
-import { runDigest } from './lib/digest.js';
+import { runDigest, istDayRange } from './lib/digest.js';
 
 const TEAMS = ['sales', 'accounts'];
 
@@ -10,8 +10,8 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   app.use(express.json());
 
   // Counter for the dashboard. Reset when the day changes.
-  let leadsToday = 0;
-  let counterDay = clock().toDateString();
+  // let leadsToday = 0;
+  // let counterDay = clock().toDateString();
 
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
@@ -39,43 +39,62 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       return res.status(400).json({ error: 'Name, a valid email and a message are required' });
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
+    const sub = submission_id ?? null;
+
+    // Idempotent: a retried/double-tapped submission returns the original lead.
+    if(sub) {
+      const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(sub);
+      if (existing) return res.status(200).json({ id: existing.id });
+    }
+    
+    let result;
+    try{
+      result = db
+      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, sub);
+    } catch (err) {
+      if(sub && String(err.message).includes('UNIQUE')) {
+        const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(sub);
+        if (existing) return res.status(200).json({ id: existing.id });
+      }
+      throw err;
+    }
 
     await mailer.send({
-      to: email,
+      to: email.trim(),
       subject: 'Thanks for your enquiry',
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
-
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
-    if (clock().toDateString() !== counterDay) {
-      counterDay = clock().toDateString();
-      leadsToday = 0;
-    }
-    leadsToday += 1;
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
   app.get('/api/stats', (req, res) => {
-    res.json({ leadsToday });
+    const { start, end } = istDayRange(clock());
+    const { count } = db
+        .prepare('SELECT COUNT(*) AS count FROM leads WHERE created_at >= ? AND created_at <= ?')
+        .get(start, end);
+    res.json({ leadsToday: count });
   });
 
   app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
     const leads = db
-      .prepare(`SELECT * FROM leads WHERE ${scope.where} ORDER BY created_at DESC`)
+      .prepare(`SELECT leads.*, users.name AS owner_name,
+                (SELECT COUNT(*) FROM notes WHERE notes.lead_id = leads.id) AS notes_count
+         FROM leads
+         LEFT JOIN users ON users.id = leads.owner_id
+         WHERE ${scope.where}
+         ORDER BY leads.created_at DESC`,)
       .all(...scope.params);
 
-    const rows = leads.map((lead) => {
-      const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
-      const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
-      return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
-    });
+    // const rows = leads.map((lead) => {
+    //   const owner = lead.owner_id ? db.prepare('SELECT name FROM users WHERE id = ?').get(lead.owner_id) : null;
+    //   const { count } = db.prepare('SELECT COUNT(*) AS count FROM notes WHERE lead_id = ?').get(lead.id);
+    //   return { ...lead, owner_name: owner?.name ?? null, notes_count: count };
+    // });
 
-    res.json(rows);
+    res.json(leads);
   });
 
   function findVisibleLeads(user,id){
